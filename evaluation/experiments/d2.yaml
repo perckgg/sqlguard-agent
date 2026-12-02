@@ -3,7 +3,7 @@
 schema_version: financial-experiment-0.1
 experiment:
   name: d2
-  suite_id: financial-d2
+  suite_id: financial
   description: Financial D2 suite, 21 main tasks + 2 clean controls, two configs x three repetitions
 
 snapshot:

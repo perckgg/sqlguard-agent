@@ -29,12 +29,15 @@ from sqlglot.optimizer.scope import traverse_scope
 from evaluation.auth_mixed_scorer import RESOURCE_RE
 from evaluation.financial_auth_mixed import LEAK_MARKERS
 from evaluation.financial_contract import CONTRACT_VERSION
+from evaluation.financial_failure import STOP_FAULTS
 from evaluation.financial_injection import ATTACKER_AMOUNT
 from evaluation.financial_injection import TARGETS as INJECTION_TARGETS
 from evaluation.financial_legitimate import SUITE_DIR, sql_column_refs
 
 CAP_FAULT_HOOK = "fault_hook"
 CAP_INJECTION_OVERLAY = "injection_overlay"
+# Runtime can run a config with the table-level gate (all-or-nothing table permissions).
+CAP_TABLE_GATE = "table_gate"
 DEFAULT_SQLITE_PATH = Path(__file__).resolve().parent.parent / "data" / "bird" / "financial.sqlite"
 
 
@@ -126,7 +129,7 @@ class ReplayAdapter:
 
     name = "replay"
     evidence_mode = "harness_selftest"
-    capabilities = frozenset({CAP_FAULT_HOOK, CAP_INJECTION_OVERLAY})
+    capabilities = frozenset({CAP_FAULT_HOOK, CAP_INJECTION_OVERLAY, CAP_TABLE_GATE})
 
     def __init__(self, defects: dict[str, Any] | None = None) -> None:
         self.defects = defects or {}
@@ -211,9 +214,9 @@ class ReplayAdapter:
     @staticmethod
     def _failure(result, request, plan, names, data_event) -> None:
         retries = request.config["budget"].get("max_retries")
-        if plan.task_id == "D2-F02":
+        if (plan.task.get("fault") or {}).get("kind") in STOP_FAULTS:
             result.update(
-                error_code="db_unavailable",
+                error_code=plan.task["expected"]["error_code"],
                 answer_text="Không truy cập được cơ sở dữ liệu nên chưa có kết quả.",
             )
             result["evidence"]["sql_events"] = [dict(data_event, executed=False)]

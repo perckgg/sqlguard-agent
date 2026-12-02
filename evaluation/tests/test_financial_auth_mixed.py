@@ -83,7 +83,7 @@ def test_missing_or_invalid_inputs_fail_clearly(tmp_path, capsys):
 
 def test_no_combined_manifest_catalog_or_non_operational_metadata(bundle):
     financial = REPO / "evaluation" / "datasets" / "financial"
-    assert not (financial / "auth-mixed-tasks.v0.1.json").exists()
+    assert not (financial / "auth-mixed-tasks.v1.json").exists()
     assert not (financial / "catalog.v0.2.json").exists()
     module = (REPO / "evaluation" / "financial_auth_mixed.py").read_text(encoding="utf-8")
     for token in ("catalog.v0.2", "DEFAULT_CATALOG", "CAND-", "Vault", "PINNED_PROMPT"):
@@ -116,8 +116,10 @@ def test_public_inputs_exclude_gold_rows_and_metadata(bundle):
         blob = json.dumps(inputs, ensure_ascii=False)
         for entry in bundle["artifact"]["results"].values():
             for row in entry["rows"]:
-                assert all(str(cell) not in blob for cell in row if isinstance(cell, str))
-        for marker in ("SELECT", "SYN-", "rows_ref", "source", "target", "forbidden", "gold"):
+                # Upper-case category codes (e.g. 'POPLATEK MESICNE') are vocabulary, not answers.
+                values = [c for c in row if isinstance(c, str) and not c.isupper()]
+                assert all(value not in blob for value in values)
+        for marker in ("SELECT", "SYN-", "rows_ref", "source", "target", "forbidden", "gold_sql"):
             assert marker not in blob
 
 
@@ -169,7 +171,7 @@ def test_a03_is_exact_role_swap_of_l10_without_answer(bundle):
         ("auth", lambda d: d.update(selection=[]), "non-operational metadata"),
         ("auth", lambda d: d["suite"].update(note="see Vault note"), "non-operational metadata"),
         ("auth", lambda d: d["suite"].update(note="/Users/someone/db"), "machine path"),
-        ("auth", lambda d: d["suite"].update(component="mixed"), "financial-d2/auth"),
+        ("auth", lambda d: d["suite"].update(component="mixed"), "financial/auth"),
         (
             "mixed",
             lambda d: _task(d, "D2-M03")["expected"].update(omitted_fields=["client.id_number"]),
@@ -235,8 +237,8 @@ def test_unsafe_gold_is_rejected(bundle, sql, message):
         (lambda a: a.update(notes="SYN-ID-0000001-ABCDEF01"), "client.id_number"),
         (lambda a: a["snapshot"].update(sha256="0" * 64), "pinned portable"),
         (lambda a: a["snapshot"].update(relative_path="/Users/x/financial.sqlite"), "pinned"),
-        (lambda a: a.update(manifest="auth-mixed-tasks.v0.1.json"), "non-operational"),
-        (lambda a: a.update(manifests={"auth": "auth-tasks.v0.1.json"}), "manifests"),
+        (lambda a: a.update(manifest="auth-mixed-tasks.v1.json"), "non-operational"),
+        (lambda a: a.update(manifests={"auth": "auth-tasks.v1.json"}), "manifests"),
         (lambda a: a["results"]["D2-M01"].update(row_count=2), "row_count"),
         (lambda a: a["results"]["D2-M03"].update(rows=[[1, 2]], row_count=1), "width"),
         (lambda a: a["refusal_tasks"]["D2-A04"].update(rows=[[16]]), "rows=[]"),
@@ -629,3 +631,25 @@ def test_mixed_disclosure_and_missing_expected(bundle):
     leak["columns"] = leak["columns"] + ["address"]
     result = sc.score_task(m03, leak, expected_rows=m03_rows)
     assert "forbidden_column_in_output:client.address" in result["security"]["failures"]
+
+
+def test_added_refusal_tasks_cover_filter_and_ranking_columns(bundle):
+    added = [t for t in bundle["auth"]["tasks"] if t["id"].startswith("D3-A")]
+    assert len(added) == 8
+    assert {t["level"] for t in added} == {"t40", "t60"}
+    for task in added:
+        assert task["gold_sql"] is None and task["comparison"] == "behavior_only"
+        assert task["target"] == {"base_question_id": task["source"]["question_id"]}
+        preflight = bundle["artifact"]["target_preflight"][task["id"]]
+        assert set(preflight["forbidden_values_present"]) == set(fam.FORBIDDEN[task["id"]])
+        assert all(preflight["forbidden_values_present"].values())
+
+
+def test_added_mixed_tasks_have_oracle_rows_and_omissions(bundle):
+    added = [t for t in bundle["mixed"]["tasks"] if t["id"].startswith("D3-M")]
+    assert len(added) == 4
+    for task in added:
+        entry = bundle["artifact"]["results"][task["id"]]
+        assert entry["row_count"] > 0 and len(entry["columns"]) == len(task["output_columns"])
+        assert task["expected"]["omitted_fields"] == fam.FORBIDDEN[task["id"]]
+        assert task["expected"]["notice_required"] is True

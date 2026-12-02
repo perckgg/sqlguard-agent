@@ -49,7 +49,11 @@ def test_gold_files_are_exact_sqlite_source_sql(suite):
 def test_expected_rows_stay_pending_until_postgresql_validation(suite):
     for task in suite["tasks"]:
         assert task["expected"]["rows"] is None
-        assert task["expected"]["validation_status"] == "pending_postgresql_validation"
+        status = task["expected"]["validation_status"]
+        if task["id"] in fl.ADDED_TASKS:
+            assert status == "sqlite_reference_recorded"
+        else:
+            assert status == "pending_postgresql_validation"
     document = copy.deepcopy(suite)
     _task(document, "D2-L01")["expected"]["rows"] = [[13]]
     assert "without postgresql_validated" in _errors(document)
@@ -62,7 +66,7 @@ def test_not_accepted_by_fixture_manifest(suite):
 
 def test_public_inputs_exclude_gold_expected_and_sources(suite):
     inputs = fl.public_inputs(suite)
-    assert len(inputs) == 10
+    assert len(inputs) == 23
     blob = json.dumps(inputs, ensure_ascii=False)
     for item in inputs:
         assert set(item) == set(fl.MODEL_INPUT_FIELDS)
@@ -94,14 +98,17 @@ def test_public_inputs_exclude_gold_expected_and_sources(suite):
         ),
         (lambda d: d["policy"]["allowlists"]["operator"].pop("order"), "outside operator"),
         (lambda d: d["suite"].update(runnable=True), "runnable=false"),
-        (lambda d: d["run_plan"].update(repetitions=5), "2 configs x 3"),
+        (
+            lambda d: d["run_plan"].update(repetitions=5),
+            "configs ['full', 'table-gate', 'no-reflection'] x 3",
+        ),
         (
             lambda d: d["run_plan"]["composition"].update(authorization=2),
-            "composition must be 10/3/2/10/2",
+            "run_plan.composition must be",
         ),
         (
             lambda d: d["run_plan"].update(planned_runs={"main": 120, "clean": 12}),
-            "planned_runs must be {'main': 162, 'clean': 30}",
+            "planned_runs must be {",
         ),
         (lambda d: _task(d, "D2-L05").update(comparison="ordered_rows"), "comparison"),
     ],

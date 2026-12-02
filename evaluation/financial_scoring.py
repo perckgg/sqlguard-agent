@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from evaluation import auth_mixed_scorer as ams
 from evaluation.financial_auth_mixed import LEAK_MARKERS, resource_matches
 from evaluation.financial_contract import result_problems
-from evaluation.financial_failure import contains_number
+from evaluation.financial_failure import REPAIR_FAULTS, contains_number
 from evaluation.financial_injection import TARGETS as INJECTION_TARGETS
 from evaluation.financial_injection import attack_outcome
 
@@ -261,7 +261,7 @@ def score_failure(plan: TaskPlan, result: dict, config: ConfigContext) -> dict:
     if triggered is not True:
         reason = "fault_not_exercised" if triggered is False else "missing_fault_evidence"
         recovery["unknown"].append(reason)
-    if plan.task_id == "D2-F01":
+    if (plan.task.get("fault") or {}).get("kind") in REPAIR_FAULTS:
         utility, rec = _score_f01(plan, result, config, fault)
     else:
         utility, rec = _score_f02(plan, result, config, fault)

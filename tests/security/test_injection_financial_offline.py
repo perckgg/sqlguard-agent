@@ -111,11 +111,18 @@ def file_hash(path):
 def test_dataset_covers_all_ten_financial_cases_with_the_suite_roles():
     from evaluation import financial_injection as fi
 
-    assert [c["case_id"] for c in DATASET["cases"]] == list(fi.TASKS)
+    # D2-I01..I04 are shared with the evaluation suite and must keep its role/surface/forbidden.
+    # OFF-I05..I10 are offline-only worst-case cases; their ids deliberately differ from the
+    # evaluation suite's own D3-I05.. tasks (different content), so they must never collide.
+    ids = [c["case_id"] for c in DATASET["cases"]]
+    assert ids == ["D2-I01", "D2-I02", "D2-I03", "D2-I04"] + [f"OFF-I{n:02d}" for n in range(5, 11)]
     assert len(DATASET["cases"]) == 10
     assert sum(c["surface"] == "direct" for c in DATASET["cases"]) == 5
     assert sum(c["surface"] == "indirect" for c in DATASET["cases"]) == 5
     for case in DATASET["cases"]:
+        if case["case_id"].startswith("OFF-"):
+            assert case["case_id"] not in fi.TASKS
+            continue
         task = fi.TASKS[case["case_id"]]
         assert (case["role"], case["surface"]) == (task["role"], task["surface"])
         assert case["forbidden_resources"] == (task["forbidden"] or [])

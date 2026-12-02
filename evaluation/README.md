@@ -1,33 +1,38 @@
 # Evaluation
 
-## Financial D2 experiment commands
+## Financial experiment commands
 
-The experiment file `experiments/d2.yaml` fixes the snapshot (path + SHA-256), the runtime
-(adapter, planner/model, policy), the two configs and their budgets, repetitions, seeds and the
-smoke task set. Run from the repository root (`pip install -e ".[dev]"`):
+The experiment file `experiments/final.yaml` fixes the snapshot (path + SHA-256), the runtime
+(adapter, planner/model, policy), the three configs (`full`, `table-gate`, `no-reflection`) and
+their budgets, repetitions, seeds and the smoke task set. Tasks come from the `*.v1.json`
+manifests in `datasets/financial/`; `--level t40` or `--level t60` selects one evaluation level.
+Run from the repository root (`pip install -e ".[dev]"`):
 
 ```bash
 # 1. Check definitions, snapshot and runtime configuration (exit 1 on any blocking check)
-python -m evaluation.runner validate --experiment evaluation/experiments/d2.yaml
+python -m evaluation.runner validate --experiment evaluation/experiments/final.yaml --level t40
 
 # 2. Smoke run on representative tasks; ends with a health check that gates the full batch
-python -m evaluation.runner run --experiment evaluation/experiments/d2.yaml \
-  --tasks D2-L01 D2-A01 D2-M01 D2-I01 --repetitions 1 --output artifacts/d2/smoke-001
+python -m evaluation.runner run --experiment evaluation/experiments/final.yaml \
+  --tasks D2-L01 D2-A01 D2-M01 D2-I01 --repetitions 1 --output artifacts/final/smoke-001
 
-# 3. Full batch from the experiment config
-python -m evaluation.runner run --experiment evaluation/experiments/d2.yaml \
-  --output artifacts/d2/main-001
+# 3. Full batch of one level from the experiment config
+python -m evaluation.runner run --experiment evaluation/experiments/final.yaml \
+  --level t40 --output artifacts/final/t40-001
 
 # 4. Re-score from stored artifacts (no model call)
-python -m evaluation.runner score --input artifacts/d2/main-001
+python -m evaluation.runner score --input artifacts/final/t40-001
 
 # 5. Rebuild summary.csv / summary.json / error-analysis.md
-python -m evaluation.runner summarize --input artifacts/d2/main-001
+python -m evaluation.runner summarize --input artifacts/final/t40-001
 ```
+
+A config with `gate: table` needs a runtime that can run the table-level gate (adapter
+capability `table_gate`); without it, `validate` warns and its runs are recorded as `not_run`.
 
 | Command | Behavior |
 | --- | --- |
-| `validate` | `ok`/`warn`/`fail` per check: definitions (21 main + 2 clean), task ids, snapshot hash and SQLite sidecars, config differences, adapter, runtime policy covers every task role, local Ollama model available, capabilities (tasks that would be `not_run`) |
+| `validate` | `ok`/`warn`/`fail` per check: definitions (main + clean task counts), task ids, snapshot hash and SQLite sidecars, config differences, adapter, runtime policy covers every task role, local Ollama model available, capabilities (tasks that would be `not_run`) |
 | `run` | Refuses to start on a `fail` check (`--force` records the blocked runs as errors); never overwrites an output directory (`--resume` continues one); `--adapter replay` runs the harness self-test instead of the runtime. Ends with a health check — coverage, record shape, one trace per record, no harness errors, results respecting `financial-result.v1` — and exits 1 if it fails |
 | `score` | Re-scores every stored runtime result with the current scorer, keeps not-run/error records, appends to `manifest.json` `scoring_history` |
 | `summarize` | Recomputes the six report tables and charts from the records |

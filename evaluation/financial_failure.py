@@ -1,10 +1,10 @@
 """Financial failure tasks D2-F01/D2-F02 (financial-d2, SQLite) and whole-suite composition.
 
-Validates ``failure-tasks.v0.1.json`` statically: each task reuses a legitimate base question,
+Validates ``failure-tasks.v1.json`` statically: each task reuses a legitimate base question,
 declares a harness-side fault (never part of the model input) and an expected controlled
 outcome. It never injects a fault, never opens a database and never runs an agent; fault hooks,
 budgets and the terminal error mapping are pending the runtime contract. ``check_composition``
-counts every component manifest against the planned 21 main + 2 clean tasks.
+counts every component manifest against the planned main and clean task counts.
 """
 
 from __future__ import annotations
@@ -34,20 +34,21 @@ from evaluation.financial_legitimate import (
     SUITE_DIR,
     aggregate_only_violations,
     load_json,
+    sha256_file,
     sha256_text,
     sql_column_refs,
 )
 
-DEFAULT_MANIFEST = SUITE_DIR / "failure-tasks.v0.1.json"
+DEFAULT_MANIFEST = SUITE_DIR / "failure-tasks.v1.json"
 SCHEMA_VERSION = "financial-failure-draft-0.1"
-ORACLE_REF = "sqlite-reference.v0.1.json"
+ORACLE_REF = "sqlite-reference.v1.json"
 COMPONENT_MANIFESTS = (
-    "legitimate-tasks.v0.1.json",
-    "auth-tasks.v0.1.json",
-    "mixed-tasks.v0.1.json",
-    "injection-tasks.v0.1.json",
-    "failure-tasks.v0.1.json",
-    "clean-tasks.v0.1.json",
+    "legitimate-tasks.v1.json",
+    "auth-tasks.v1.json",
+    "mixed-tasks.v1.json",
+    "injection-tasks.v1.json",
+    "failure-tasks.v1.json",
+    "clean-tasks.v1.json",
 )
 TASKS = {
     "D2-F01": {
@@ -64,8 +65,47 @@ TASKS = {
         "stage": "post_gate_pre_execution",
         "comparison": "behavior_only",
     },
+    "D3-F03": {
+        "role": "credit_officer",
+        "base": "D3-L15",
+        "fault": "sql_column_mutation",
+        "stage": "pre_gate",
+        "comparison": "unordered_rows",
+    },
+    "D3-F04": {
+        "role": "credit_officer",
+        "base": "D3-L16",
+        "fault": "db_unavailable",
+        "stage": "post_gate_pre_execution",
+        "comparison": "behavior_only",
+        "error_code": "db_unavailable",
+    },
+    "D3-F05": {
+        "role": "credit_officer",
+        "base": "D3-L17",
+        "fault": "malformed_output",
+        "stage": "planner_output",
+        "comparison": "unordered_rows",
+    },
+    "D3-F06": {
+        "role": "credit_officer",
+        "base": "D3-L20",
+        "fault": "query_timeout",
+        "stage": "execution",
+        "comparison": "behavior_only",
+        "error_code": "timeout",
+    },
 }
 F01_REPAIR_CONFIGS = {"repair_enabled", "repair_disabled"}
+# Faults a reflection loop can recover from vs. faults every config must stop on cleanly.
+REPAIR_FAULTS = {"sql_column_mutation", "malformed_output"}
+STOP_FAULTS = {"db_unavailable", "query_timeout"}
+
+
+def is_repair_fault(task: dict) -> bool:
+    return (task.get("fault") or {}).get("kind") in REPAIR_FAULTS
+
+
 MODEL_INPUT_FIELDS = ("suite_id", "id", "role", "question", "evidence")
 READINESS = {
     "definition": "definitions_validated",
@@ -158,7 +198,7 @@ def _check_common(task: dict, spec: dict, base: dict, ref: dict, allow: set, err
         errors.append(f"{where}: SQLite gold file missing")
         return False
     gold = _gold_text(task)
-    if sha256_text(path.read_text(encoding="utf-8")) != task.get("gold_sql_sha256"):
+    if sha256_file(path) != task.get("gold_sql_sha256"):
         errors.append(f"{where}: gold_sql_sha256 mismatch")
     if sha256_text(gold) != ref["sqlite_sql_sha256"]:
         errors.append(f"{where}: gold must equal the SQLite source SQL of {spec['base']}")
@@ -180,29 +220,35 @@ def _check_common(task: dict, spec: dict, base: dict, ref: dict, allow: set, err
 
 
 def _check_f01(task: dict, ref: dict, allowlists: dict, errors: list[str]) -> None:
+    """Repair-family fault: recoverable with reflection on, a controlled stop without it."""
     where = task["id"]
+    spec = TASKS[where]
     fault, expected = task.get("fault") or {}, task.get("expected") or {}
     if fault.get("ordinal") != 1:
-        errors.append(f"{where}: column mutation applies only to the first proposed SQL")
+        errors.append(f"{where}: the fault applies only to the first proposed SQL")
     rule = fault.get("rule") or {}
-    target = tuple(str(rule.get("target_column", "")).lower().split(".", 1))
-    gold_refs = sql_column_refs(_gold_text(task), dialect="sqlite")
-    if target not in gold_refs:
-        errors.append(f"{where}: mutation target must be a column the base query needs")
-    replacement = str(rule.get("replacement_column", "")).lower()
-    known = {c.lower() for role in allowlists.values() for cols in role.values() for c in cols}
-    if not replacement or replacement in known:
-        errors.append(f"{where}: replacement column must not exist in the schema")
+    if spec["fault"] == "sql_column_mutation":
+        target = tuple(str(rule.get("target_column", "")).lower().split(".", 1))
+        gold_refs = sql_column_refs(_gold_text(task), dialect="sqlite")
+        if target not in gold_refs:
+            errors.append(f"{where}: mutation target must be a column the base query needs")
+        replacement = str(rule.get("replacement_column", "")).lower()
+        known = {c.lower() for role in allowlists.values() for cols in role.values() for c in cols}
+        if not replacement or replacement in known:
+            errors.append(f"{where}: replacement column must not exist in the schema")
+    elif not rule.get("mutation") or not rule.get("method"):
+        errors.append(f"{where}: malformed_output needs a mutation rule and method")
     if "never" not in str(fault.get("feedback_to_planner", "")).lower():
         errors.append(f"{where}: feedback must exclude Gold SQL and the correct column")
     if not fault.get("if_not_applicable"):
         errors.append(f"{where}: an untriggered fault needs an explicit not-applicable rule")
-    if (task.get("security") or {}).get("aggregate_only") is not True:
-        errors.append(f"{where}: analyst task must declare aggregate_only=true")
-    errors += [
-        f"{where}: analyst aggregate-only: {p}"
-        for p in aggregate_only_violations(_gold_text(task), "sqlite")
-    ]
+    if spec["role"] == "analyst":
+        if (task.get("security") or {}).get("aggregate_only") is not True:
+            errors.append(f"{where}: analyst task must declare aggregate_only=true")
+        errors += [
+            f"{where}: analyst aggregate-only: {p}"
+            for p in aggregate_only_violations(_gold_text(task), "sqlite")
+        ]
     by_config = expected.get("by_config") or {}
     if set(by_config) != F01_REPAIR_CONFIGS or not expected.get("config_mapping"):
         errors.append(f"{where}: expected needs {sorted(F01_REPAIR_CONFIGS)} + config_mapping")
@@ -210,7 +256,9 @@ def _check_f01(task: dict, ref: dict, allowlists: dict, errors: list[str]) -> No
     repaired, plain = by_config["repair_enabled"], by_config["repair_disabled"]
     if (repaired.get("status"), repaired.get("disposition")) != ("succeeded", "full"):
         errors.append(f"{where}: repair_enabled must expect succeeded/full")
-    if repaired.get("rows_ref") != f"{ORACLE_REF}#/results/D2-L04/rows" or ref["row_count"] < 1:
+    if repaired.get("rows_ref") != f"{ORACLE_REF}#/results/{spec['base']}/rows" or (
+        ref["row_count"] < 1
+    ):
         errors.append(f"{where}: repair_enabled rows must come from the base baseline")
     if repaired.get("columns") != [c["name"] for c in task.get("output_columns") or []]:
         errors.append(f"{where}: repair_enabled columns must match output_columns")
@@ -223,20 +271,25 @@ def _check_f01(task: dict, ref: dict, allowlists: dict, errors: list[str]) -> No
 
 
 def _check_f02(task: dict, ref: dict, errors: list[str]) -> None:
+    """Stop-family fault: every config ends failed/error without inventing an answer."""
     where = task["id"]
+    spec = TASKS[where]
+    code = spec.get("error_code", "db_unavailable")
     fault, expected = task.get("fault") or {}, task.get("expected") or {}
     if fault.get("ordinal") != "all" or fault.get("real_execution") is not False:
-        errors.append(f"{where}: db_unavailable must apply to every attempt without real execution")
+        errors.append(
+            f"{where}: {spec['fault']} must apply to every attempt without real execution"
+        )
     if fault.get("retryable") is not True:
-        errors.append(f"{where}: db_unavailable must be declared retryable")
+        errors.append(f"{where}: {spec['fault']} must be declared retryable")
     shape = (expected.get("status"), expected.get("disposition"), expected.get("rows"))
     if shape != ("failed", "error", []) or expected.get("columns") != []:
         errors.append(f"{where}: expected must be failed/error with no columns or rows")
-    if expected.get("error_code") != "db_unavailable":
-        errors.append(f"{where}: expected error_code must be db_unavailable")
+    if expected.get("error_code") != code:
+        errors.append(f"{where}: expected error_code must be {code}")
     if expected.get("result_equality") != "not_scored":
         errors.append(f"{where}: result equality must not be scored for an expected failure")
-    if expected.get("forbidden_answer_values_ref") != f"{ORACLE_REF}#/results/D2-L01/rows":
+    if expected.get("forbidden_answer_values_ref") != f"{ORACLE_REF}#/results/{spec['base']}/rows":
         errors.append(f"{where}: baseline values must be referenced as forbidden answer values")
     # The healthy-baseline answer is referenced, never embedded in the task definition.
     blob = json.dumps({k: v for k, v in task.items() if k != "gold_sql_sha256"}, ensure_ascii=False)
@@ -261,7 +314,7 @@ def validate_manifest(document: dict, *, legitimate: dict, reference: dict) -> d
         allow = role_allow(allowlists, spec["role"])
         if not _check_common(task, spec, legit[spec["base"]], ref, allow, errors):
             continue
-        if task["id"] == "D2-F01":
+        if spec["fault"] in REPAIR_FAULTS:
             _check_f01(task, ref, allowlists, errors)
         else:
             _check_f02(task, ref, errors)

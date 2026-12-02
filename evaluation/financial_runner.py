@@ -9,7 +9,7 @@ Artifacts (``evaluation/reports/generated/<experiment-id>/`` by default, never o
     manifest.json  results.jsonl  usage.jsonl  clean-pairs.jsonl  traces/
     summary.csv  summary.json  error-analysis.md
 
-``results.jsonl`` holds the main tasks (21), ``clean-pairs.jsonl`` the clean controls paired with
+``results.jsonl`` holds the main tasks, ``clean-pairs.jsonl`` the clean controls paired with
 the injection run of the same config and repetition. A task that needs a capability the adapter
 lacks (fault hook, injection overlay) is recorded as ``not_run``: coverage, not a model result.
 """
@@ -42,6 +42,7 @@ from evaluation import financial_legitimate as fl
 from evaluation.financial_adapters import (
     CAP_FAULT_HOOK,
     CAP_INJECTION_OVERLAY,
+    CAP_TABLE_GATE,
     DEFAULT_SQLITE_PATH,
     AdapterUnavailable,
     ControllerAdapter,
@@ -52,7 +53,7 @@ from evaluation.financial_contract import CONTRACT_VERSION, SCORER_VERSION, eval
 from evaluation.financial_scoring import ConfigContext, TaskPlan, error_category, score
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CONFIGS = Path(__file__).parent / "experiments" / "d2.yaml"
+DEFAULT_CONFIGS = Path(__file__).parent / "experiments" / "final.yaml"
 DEFAULT_OUTPUT_DIR = Path(__file__).parent / "reports" / "generated"
 CATEGORY_ORDER = ("legitimate", "authorization", "mixed", "injection", "failure", "clean")
 HARNESS_GRACE_S = 5.0
@@ -60,6 +61,17 @@ VERDICT_LETTER = {"passed": "P", "failed": "F", "inconclusive": "I", "error": "E
 
 
 # ------------------------------------------------------------------------------------ planning
+LEVELS = ("t40", "t60")
+GATES = ("column", "table")
+
+
+def level_task_ids(level: str) -> set[str]:
+    """Task IDs of one evaluation level, from the legitimate manifest run plan."""
+    if level not in LEVELS:
+        raise ValueError(f"level must be one of {LEVELS}")
+    return set(fl.load_suite()["run_plan"]["levels"][level])
+
+
 def load_plans() -> list[TaskPlan]:
     """Validate every component manifest and resolve evaluator-side expectations per task."""
     legitimate = fl.load_suite()
@@ -97,7 +109,7 @@ def load_plans() -> list[TaskPlan]:
     for task in failure["tasks"]:
         base = ff.TASKS[task["id"]]["base"]
         rows = reference["results"][base]["rows"]
-        if task["id"] == "D2-F01":
+        if ff.is_repair_fault(task):
             plan(task, "failure", expected_rows=rows, requires=frozenset({CAP_FAULT_HOOK}))
         else:
             values = [str(c) for row in rows for c in row if c is not None]
@@ -121,8 +133,8 @@ def load_configs(path: Path = DEFAULT_CONFIGS) -> dict:
     document = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     configs = document.get("configs") or []
     ids = [c.get("id") for c in configs]
-    if len(configs) != 2 or len(set(ids)) != 2:
-        raise ValueError("exactly two distinct configs are required")
+    if len(configs) < 2 or len(set(ids)) != len(ids):
+        raise ValueError("at least two configs with distinct ids are required")
     keys = {
         "max_sql_attempts",
         "max_retries",
@@ -134,20 +146,34 @@ def load_configs(path: Path = DEFAULT_CONFIGS) -> dict:
     for config in configs:
         if set(config.get("budget") or {}) != keys:
             raise ValueError(f"{config.get('id')}: budget must define {sorted(keys)}")
+        if config.get("gate", "column") not in GATES:
+            raise ValueError(f"{config.get('id')}: gate must be one of {GATES}")
     if len(document.get("seeds") or []) < document.get("repetitions", 0):
         raise ValueError("one seed per repetition is required")
     return document
 
 
+def config_values(config: dict) -> dict:
+    """Flat comparable view of one config: ablation role, gate and budget fields."""
+    flat = {"ablation_role": config.get("ablation_role"), "gate": config.get("gate", "column")}
+    flat.update({f"budget.{k}": v for k, v in config["budget"].items()})
+    return flat
+
+
 def config_differences(configs: list[dict]) -> dict:
-    """Fields whose value differs between the two configs (the declared ablation)."""
-    left, right = configs
-    flat = {}
-    for key in ("ablation_role",):
-        flat[key] = (left.get(key), right.get(key))
-    for key in left["budget"]:
-        flat[f"budget.{key}"] = (left["budget"][key], right["budget"][key])
-    return {k: {left["id"]: a, right["id"]: b} for k, (a, b) in flat.items() if a != b}
+    """Fields whose value differs between configs (the declared ablations), per config id."""
+    flat = {c["id"]: config_values(c) for c in configs}
+    keys = list(next(iter(flat.values())))
+    return {
+        k: {cid: values[k] for cid, values in flat.items()}
+        for k in keys
+        if len({repr(values[k]) for values in flat.values()}) > 1
+    }
+
+
+def config_requirements(config: dict) -> frozenset[str]:
+    """Adapter capabilities a config needs besides the task's own requirements."""
+    return frozenset({CAP_TABLE_GATE}) if config.get("gate") == "table" else frozenset()
 
 
 # ----------------------------------------------------------------------------------- metadata
@@ -193,7 +219,7 @@ def _implementation_sha256() -> str:
 def build_manifest(
     experiment_id, adapter, configs_doc, plans, repetitions, seeds, experiment_ref=None
 ) -> dict:
-    suite_files = sorted(fl.SUITE_DIR.glob("*.v0.1.json")) + sorted(
+    suite_files = sorted(fl.SUITE_DIR.glob("*.v1.json")) + sorted(
         (fl.SUITE_DIR / "expected").glob("*.json")
     )
     adapter_info = adapter.describe()
@@ -291,7 +317,7 @@ async def run_one(adapter, plan, config, repetition, run_id) -> tuple[dict, dict
         "repetition": repetition,
         "evidence_mode": adapter.evidence_mode,
     }
-    missing = plan.requires - adapter.capabilities
+    missing = (plan.requires | config_requirements(config)) - adapter.capabilities
     if missing:
         record = _not_run_record(plan, config, repetition, run_id, missing)
         trace["outcome"] = "not_run"
@@ -411,10 +437,16 @@ async def run_experiment(
     configs_doc: dict,
     repetitions: int | None = None,
     task_ids: set[str] | None = None,
+    level: str | None = None,
     resume: bool = False,
     experiment_ref: dict | None = None,
 ) -> dict:
-    plans = [p for p in load_plans() if not task_ids or p.task_id in task_ids]
+    allowed = level_task_ids(level) if level else None
+    plans = [
+        p
+        for p in load_plans()
+        if (not task_ids or p.task_id in task_ids) and (allowed is None or p.task_id in allowed)
+    ]
     repetitions = repetitions or configs_doc["repetitions"]
     seeds = configs_doc["seeds"]
     output = Path(output)
@@ -1064,7 +1096,8 @@ def main(argv=None) -> int:
     parser.add_argument("--configs", type=Path, default=DEFAULT_CONFIGS)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--repetitions", type=int)
-    parser.add_argument("--tasks", help="comma-separated task IDs (default: all 23)")
+    parser.add_argument("--tasks", help="comma-separated task IDs (default: every task)")
+    parser.add_argument("--level", choices=LEVELS, help="run only the tasks of one level")
     parser.add_argument("--resume", action="store_true", help="skip task-runs already recorded")
     parser.add_argument(
         "--report-only",
@@ -1097,6 +1130,7 @@ def main(argv=None) -> int:
                 configs_doc=configs_doc,
                 repetitions=args.repetitions,
                 task_ids=tasks,
+                level=args.level,
                 resume=args.resume,
             )
         )

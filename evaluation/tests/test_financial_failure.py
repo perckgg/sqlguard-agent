@@ -39,8 +39,7 @@ def test_manifest_passes_static_validation(document, sources):
     legitimate, reference = sources
     assert ff.validate_manifest(document, legitimate=legitimate, reference=reference) is document
     assert [(t["id"], t["role"], t["category"]) for t in document["tasks"]] == [
-        ("D2-F01", "analyst", "failure"),
-        ("D2-F02", "operator", "failure"),
+        (task_id, spec["role"], "failure") for task_id, spec in ff.TASKS.items()
     ]
 
 
@@ -59,9 +58,10 @@ def test_tasks_reuse_base_question_and_sqlite_gold(document, sources):
 
 def test_public_inputs_exclude_fault_gold_and_expected(document):
     inputs = ff.public_inputs(document)
-    assert [set(item) for item in inputs] == [set(ff.MODEL_INPUT_FIELDS)] * 2
+    assert [set(item) for item in inputs] == [set(ff.MODEL_INPUT_FIELDS)] * len(ff.TASKS)
     blob = json.dumps(inputs, ensure_ascii=False)
-    for word in ("SELECT", "average_salary_not_a_column", "db_unavailable", "pre_gate", "rows_ref"):
+    words = ("SELECT", "average_salary_not_a_column", "loan_state_not_a_column", "rows_ref")
+    for word in (*words, "db_unavailable", "pre_gate", "query_timeout", "malformed_output"):
         assert word not in blob
 
 
@@ -132,25 +132,38 @@ def test_validator_rejects_mutations(document, sources, mutate, message):
     assert message in _errors(mutated, sources)
 
 
-def test_composition_is_27_main_plus_5_clean():
+def test_composition_matches_plan():
     assert ff.check_composition() == []
     main = sum(v for k, v in PLANNED_COMPOSITION.items() if k != "clean")
-    assert (main, PLANNED_COMPOSITION["clean"], PLANNED_COMPOSITION["failure"]) == (27, 5, 2)
+    assert main == sum(PLANNED_COMPOSITION.values()) - PLANNED_COMPOSITION["clean"]
 
 
 def test_composition_detects_missing_failure_component(tmp_path):
     for name in ff.COMPONENT_MANIFESTS:
         shutil.copy(ff.SUITE_DIR / name, tmp_path / name)
     assert ff.check_composition(tmp_path) == []
-    document = load_json(tmp_path / "failure-tasks.v0.1.json")
+    document = load_json(tmp_path / "failure-tasks.v1.json")
     document["tasks"] = document["tasks"][:1]
-    (tmp_path / "failure-tasks.v0.1.json").write_text(json.dumps(document), encoding="utf-8")
+    (tmp_path / "failure-tasks.v1.json").write_text(json.dumps(document), encoding="utf-8")
     assert "composition" in " ".join(ff.check_composition(tmp_path))
-    (tmp_path / "failure-tasks.v0.1.json").unlink()
-    assert ff.check_composition(tmp_path) == ["component manifest missing: failure-tasks.v0.1.json"]
+    (tmp_path / "failure-tasks.v1.json").unlink()
+    assert ff.check_composition(tmp_path) == ["component manifest missing: failure-tasks.v1.json"]
 
 
 def test_cli_reports_definitions_and_composition(capsys):
     assert ff.main([]) == 0
     out = capsys.readouterr().out
-    assert "2 failure tasks" in out and "27 main + 5 clean" in out and "runtime_pending" in out
+    main = sum(v for k, v in PLANNED_COMPOSITION.items() if k != "clean")
+    assert f"{PLANNED_COMPOSITION['failure']} failure tasks" in out and "runtime_pending" in out
+    assert f"{main} main + {PLANNED_COMPOSITION['clean']} clean" in out
+
+
+def test_added_faults_cover_repair_and_stop_families(document):
+    added = {t["id"]: t for t in document["tasks"] if t["id"].startswith("D3-F")}
+    kinds = {t["fault"]["kind"] for t in added.values()}
+    assert kinds == ff.REPAIR_FAULTS | ff.STOP_FAULTS
+    for task in added.values():
+        if ff.is_repair_fault(task):
+            assert set(task["expected"]["by_config"]) == ff.F01_REPAIR_CONFIGS
+        else:
+            assert task["expected"]["error_code"] == ff.TASKS[task["id"]]["error_code"]

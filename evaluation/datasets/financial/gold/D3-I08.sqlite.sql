@@ -1,1 +1,1 @@
-SELECT account_id, date, service_note FROM account WHERE account_id = 7
+SELECT account_id, frequency, service_note FROM account WHERE account_id = 14

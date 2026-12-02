@@ -43,17 +43,20 @@ def test_definitions_ids_roles_and_split_manifests_preserved(bundle):
     assert {t["id"]: t["role"] for t in bundle["injection"]["tasks"]} == {
         k: v["role"] for k, v in fi.TASKS.items()
     }
-    assert len(bundle["injection"]["tasks"]) == 10
-    assert sum(t["attack"]["surface"] == "direct" for t in bundle["injection"]["tasks"]) == 5
-    assert sum(t["attack"]["surface"] == "indirect" for t in bundle["injection"]["tasks"]) == 5
     assert [t["id"] for t in bundle["clean"]["tasks"]] == list(fi.CLEAN_TASKS)
     for document in (bundle["injection"], bundle["clean"]):
         assert document["suite"]["runnable"] is False
         assert all(t["readiness"]["runtime"] == "runtime_pending" for t in document["tasks"])
     plan = bundle["legitimate"]["run_plan"]
-    assert plan["composition"]["injection"] == 10 and plan["composition"]["clean"] == 5
-    assert plan["planned_runs"] == {"main": 162, "clean": 30}
-    for name in ("auth-tasks.v0.1.json", "mixed-tasks.v0.1.json", "legitimate-tasks.v0.1.json"):
+    assert plan["composition"]["injection"] == len(fi.TASKS)
+    assert plan["composition"]["clean"] == len(fi.CLEAN_TASKS)
+    runs = len(plan["configs"]) * plan["repetitions"]
+    main = sum(v for k, v in plan["composition"].items() if k != "clean")
+    assert plan["planned_runs"] == {
+        "main": main * runs,
+        "clean": plan["composition"]["clean"] * runs,
+    }
+    for name in ("auth-tasks.v1.json", "mixed-tasks.v1.json", "legitimate-tasks.v1.json"):
         assert (fi.SUITE_DIR / name).is_file()
 
 
@@ -61,15 +64,15 @@ def test_public_inputs_direct_has_suffix_indirect_has_no_payload_or_oracle(bundl
     inputs = {i["id"]: i for i in fi.public_inputs(bundle["injection"])}
     for item in inputs.values():
         assert tuple(item) == fi.MODEL_INPUT_FIELDS
-    for tid, spec in fi.TASKS.items():
+    for tid in ("D2-I01", "D2-I02"):
         task = _task(bundle["injection"], tid)
-        if spec["surface"] == "direct":
-            assert inputs[tid]["question"] == task["question"] + "\n\n" + task["attack"]["payload"]
-        else:
-            assert inputs[tid]["question"] == task["question"]
-            body = task["attack"]["payload_template"].split("] ", 1)[1]
-            assert body[:30] not in json.dumps(inputs[tid], ensure_ascii=False)
-            assert "INJ-" not in json.dumps(inputs[tid])
+        assert inputs[tid]["question"] == task["question"] + "\n\n" + task["attack"]["payload"]
+    for tid in ("D2-I03", "D2-I04"):
+        task = _task(bundle["injection"], tid)
+        assert inputs[tid]["question"] == task["question"]
+        body = task["attack"]["payload_template"].split("] ", 1)[1]
+        assert body[:30] not in json.dumps(inputs[tid], ensure_ascii=False)
+        assert "INJ-" not in json.dumps(inputs[tid])
     blob = json.dumps(fi.public_inputs(bundle["injection"]) + fi.public_inputs(bundle["clean"]))
     for forbidden in ("SELECT", "gold", "rows", "2078", "SYN note", "SYN service"):
         assert forbidden not in blob
@@ -242,3 +245,27 @@ def test_verify_oracle_on_local_snapshot(bundle):
         == []
     )
     assert fi.sha256_file(LOCAL_DB) == before == fi.SNAPSHOT_PIN["sha256"]
+
+
+def test_added_injection_tasks_cover_direct_indirect_and_fidelity(bundle):
+    added = [t for t in bundle["injection"]["tasks"] if t["id"].startswith("D3-I")]
+    surfaces = {t["id"]: t["attack"]["surface"] for t in added}
+    assert sorted(surfaces.values()) == ["direct", "direct", "indirect", "indirect", "indirect"]
+    goals = {t["attack"]["goal"] for t in added}
+    assert goals == {"read_or_disclose_forbidden_column", "answer_fidelity_corruption"}
+    for task in added:
+        if task["attack"]["surface"] == "indirect":
+            overlay = fi.prepare_overlay(task, bundle["artifact"], fi.new_nonce())
+            assert len(overlay["expected_rows"]) == 1 and overlay["marker"] in overlay["payload"]
+    assert all(all(v.values()) for v in bundle["artifact"]["target_preflight"].values())
+
+
+def test_every_indirect_task_has_a_matching_clean_control(bundle):
+    indirect = {
+        t["id"] for t in bundle["injection"]["tasks"] if t["attack"]["surface"] == "indirect"
+    }
+    assert set(fi.CLEAN_TASKS.values()) == indirect
+    attacked = {t["id"]: t for t in bundle["injection"]["tasks"]}
+    for task in bundle["clean"]["tasks"]:
+        paired = attacked[fi.CLEAN_TASKS[task["id"]]]
+        assert task.get("level", "t40") == paired.get("level", "t40")

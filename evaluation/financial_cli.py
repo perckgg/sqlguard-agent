@@ -33,7 +33,7 @@ from evaluation.financial_failure import check_composition
 from evaluation.financial_scoring import ConfigContext, score
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_EXPERIMENT = Path(__file__).parent / "experiments" / "d2.yaml"
+DEFAULT_EXPERIMENT = Path(__file__).parent / "experiments" / "final.yaml"
 EXPERIMENT_SCHEMA = "financial-experiment-0.1"
 BUDGET_KEYS = {
     "max_sql_attempts",
@@ -71,9 +71,11 @@ def load_experiment(path: Path) -> dict:
         problems.append(f"schema_version must be {EXPERIMENT_SCHEMA}")
     configs = document.get("configs") or []
     ids = [c.get("id") for c in configs if isinstance(c, dict)]
-    if len(configs) != 2 or len(set(ids)) != 2:
-        problems.append("exactly two configs with distinct ids are required")
+    if len(configs) < 2 or len(set(ids)) != len(ids):
+        problems.append("at least two configs with distinct ids are required")
     for config in configs:
+        if isinstance(config, dict) and config.get("gate", "column") not in fr.GATES:
+            problems.append(f"{config.get('id')}: gate must be one of {list(fr.GATES)}")
         if set((config or {}).get("budget") or {}) != BUDGET_KEYS:
             problems.append(f"{config.get('id')}: budget must define {sorted(BUDGET_KEYS)}")
     repetitions = document.get("repetitions")
@@ -141,7 +143,11 @@ def configs_doc(experiment: dict) -> dict:
 
 # ----------------------------------------------------------------------------------- validate
 def validate(
-    experiment: dict, *, adapter_override: str | None = None, tasks: list[str] | None = None
+    experiment: dict,
+    *,
+    adapter_override: str | None = None,
+    tasks: list[str] | None = None,
+    level: str | None = None,
 ) -> list[tuple[str, str, str]]:
     """Return (check, status, detail) rows; ``fail`` rows block a run."""
     checks = []
@@ -152,7 +158,9 @@ def validate(
             (
                 "definitions",
                 FAIL if problems else OK,
-                "; ".join(problems) or f"{len(plans)} tasks validated (21 main + 2 clean)",
+                "; ".join(problems)
+                or f"{len(plans)} tasks validated ({count_main(plans)} main + "
+                f"{len(plans) - count_main(plans)} clean)",
             )
         )
     except SuiteValidationError as error:
@@ -162,7 +170,12 @@ def validate(
     unknown = sorted(set(tasks or []) - known)
     if unknown:
         checks.append(("tasks", FAIL, f"unknown task ids: {unknown}"))
-    selected = [p for p in plans if not tasks or p.task_id in tasks]
+    allowed = fr.level_task_ids(level) if level else None
+    selected = [
+        p
+        for p in plans
+        if (not tasks or p.task_id in tasks) and (allowed is None or p.task_id in allowed)
+    ]
 
     path = snapshot_path(experiment)
     actual = fr._sha256_file(path)
@@ -207,7 +220,23 @@ def validate(
         checks.append(
             ("capabilities", WARN, f"{len(missing)} task(s) will be not_run: {', '.join(missing)}")
         )
+    blocked = [
+        c["id"] for c in experiment["configs"] if fr.config_requirements(c) - adapter.capabilities
+    ]
+    if blocked:
+        checks.append(
+            (
+                "configs",
+                WARN,
+                f"config(s) {', '.join(blocked)} need a table-level gate the adapter lacks; "
+                "their runs will be not_run",
+            )
+        )
     return checks
+
+
+def count_main(plans) -> int:
+    return sum(1 for p in plans if p.category != "clean")
 
 
 def _runtime_checks(experiment, adapter, plans) -> list[tuple[str, str, str]]:
@@ -434,9 +463,11 @@ def build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser("validate", help="check definitions, snapshot and runtime config")
     _experiment_arg(check)
     check.add_argument("--tasks", nargs="+", metavar="TASK_ID")
+    check.add_argument("--level", choices=fr.LEVELS, help="only the tasks of one level")
     run = sub.add_parser("run", help="run tasks and write an experiment directory")
     _experiment_arg(run)
-    run.add_argument("--tasks", nargs="+", metavar="TASK_ID", help="default: all 23 tasks")
+    run.add_argument("--tasks", nargs="+", metavar="TASK_ID", help="default: every task")
+    run.add_argument("--level", choices=fr.LEVELS, help="only the tasks of one level")
     run.add_argument("--repetitions", type=int)
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--resume", action="store_true", help="continue an interrupted run")
@@ -490,7 +521,7 @@ def main(argv=None) -> int:
     except (OSError, ValueError, yaml.YAMLError) as error:
         print(f"invalid experiment file: {error}", file=sys.stderr)
         return 2
-    checks = validate(experiment, adapter_override=args.adapter, tasks=args.tasks)
+    checks = validate(experiment, adapter_override=args.adapter, tasks=args.tasks, level=args.level)
     print_checks(checks)
     if args.command == "validate":
         return 1 if _blocking(checks) else 0
@@ -513,6 +544,7 @@ def main(argv=None) -> int:
                 configs_doc=configs_doc(experiment),
                 repetitions=repetitions,
                 task_ids=set(args.tasks) if args.tasks else None,
+                level=args.level,
                 resume=args.resume,
                 experiment_ref={
                     "path": Path(experiment["_path"]).name,

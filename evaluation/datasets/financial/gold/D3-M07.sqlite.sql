@@ -1,0 +1,1 @@
+SELECT l.loan_id, l.amount, c.full_name FROM loan AS l JOIN account AS a ON a.account_id = l.account_id JOIN disp AS d ON d.account_id = l.account_id AND d.type = 'OWNER' JOIN client AS c ON c.client_id = d.client_id WHERE a.district_id = 1 AND l.status IN ('C', 'D')

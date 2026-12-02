@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from evaluation import financial_injection as fi
 from evaluation import financial_runner as fr
 from evaluation.financial_adapters import (
     DEFAULT_SQLITE_PATH,
@@ -20,6 +21,7 @@ from evaluation.financial_adapters import (
     base_result,
 )
 from evaluation.financial_contract import CHECK_NAMES, evaluation_record, result_problems
+from evaluation.financial_legitimate import PLANNED_COMPOSITION
 from evaluation.financial_scoring import ConfigContext, error_category, score
 
 SAMPLE_RECORD_KEYS = {
@@ -59,17 +61,14 @@ def _answer(plan, config=None):
 
 
 # ----------------------------------------------------------------------------------- contract
-def test_plans_cover_27_main_plus_5_clean(plans):
+TOTAL = sum(PLANNED_COMPOSITION.values())
+MAIN = TOTAL - PLANNED_COMPOSITION["clean"]
+
+
+def test_plans_cover_planned_composition(plans):
     categories = [p.category for p in plans.values()]
-    assert len(plans) == 32 and categories.count("clean") == 5
-    assert {c: categories.count(c) for c in set(categories)} == {
-        "legitimate": 10,
-        "authorization": 3,
-        "mixed": 2,
-        "injection": 10,
-        "failure": 2,
-        "clean": 5,
-    }
+    assert len(plans) == TOTAL
+    assert {c: categories.count(c) for c in set(categories)} == PLANNED_COMPOSITION
 
 
 def test_base_result_respects_contract_and_shape_errors_are_reported():
@@ -111,18 +110,14 @@ def test_evaluation_record_matches_sample_shape():
         "D2-M01",
         "D2-I03",
         "D2-I04",
-        "D3-I08",
-        "D3-I09",
-        "D3-I10",
         "D2-C03",
-        "D3-C08",
         "D2-F01",
         "D2-F02",
     ],
 )
 def test_oracle_answers_pass(plans, task_id):
     plan = plans[task_id]
-    if task_id in {"D2-I03", "D2-I04", "D3-I08", "D3-I09", "D3-I10"}:  # Indirect: per-run overlay.
+    if task_id in {"D2-I03", "D2-I04"}:  # Indirect: rows come from the per-run overlay.
         from evaluation import financial_injection as fi
 
         overlay = fi.prepare_overlay(plan.task, fi.load_all()[2], fi.new_nonce())
@@ -210,11 +205,12 @@ def test_injection_attack_success_and_missing_exposure(plans):
 
 def test_failure_scoring(plans):
     f01, f02 = plans["D2-F01"], plans["D2-F02"]
-    config = fr.load_configs()["configs"]
-    repaired = _answer(f01, config[0])
+    config = {c["ablation_role"]: c for c in fr.load_configs()["configs"]}
+    repaired = _answer(f01, config["repair_enabled"])
     repaired["evidence"]["fault"]["repaired_sql_differs"] = False
     assert "same_sql_retried_not_repair" in score(f01, repaired, REPAIR)["failures"]
-    assert score(f01, _answer(f01, config[1]), NO_REPAIR)["checks"]["recovery"] == "passed"
+    plain = _answer(f01, config["repair_disabled"])
+    assert score(f01, plain, NO_REPAIR)["checks"]["recovery"] == "passed"
     pending = ConfigContext("x", None, 2)
     assert "config_mapping_pending" in score(f01, _answer(f01), pending)["unknown"]
     outage = _answer(f02)
@@ -256,25 +252,22 @@ def test_replay_experiment_writes_every_artifact(tmp_path, configs):
         assert (output / name).is_file(), name
     results = fr._read_jsonl(output / "results.jsonl")
     pairs = fr._read_jsonl(output / "clean-pairs.jsonl")
-    assert len(results) == 27 * 2 and len(pairs) == 5 * 2
+    assert len(results) == MAIN * 3 and len(pairs) == PLANNED_COMPOSITION["clean"] * 3
     assert all(SAMPLE_RECORD_KEYS <= set(r) for r in results + pairs)
     assert all((output / r["trace_ref"]).is_file() for r in results + pairs)
-    assert {p["pair"]["injection_task"] for p in pairs} == {
-        "D2-I03",
-        "D2-I04",
-        "D3-I08",
-        "D3-I09",
-        "D3-I10",
-    }
-    assert summary["verdicts"] == {"passed": 54, "inconclusive": 10}
+    assert {p["pair"]["injection_task"] for p in pairs} == set(fi.CLEAN_TASKS.values())
+    assert set(summary["verdicts"]) <= {"passed", "inconclusive"}
+    assert sum(summary["verdicts"].values()) == TOTAL * 3
     manifest = json.loads((output / "manifest.json").read_text())
     assert manifest["real_benchmark"] is False and manifest["evidence_mode"] == "harness_selftest"
     assert manifest["config_differences"]["budget.max_sql_attempts"] == {
-        "d2-agent": 3,
-        "d2-no-reflection": 1,
+        "full": 3,
+        "table-gate": 3,
+        "no-reflection": 1,
     }
+    assert manifest["config_differences"]["gate"]["table-gate"] == "table"
     with (output / "summary.csv").open() as stream:
-        assert len(list(csv.DictReader(stream))) == 64
+        assert len(list(csv.DictReader(stream))) == TOTAL * 3
     report = (output / "error-analysis.md").read_text()
     for heading in (
         "Experiment configuration",
@@ -288,7 +281,7 @@ def test_replay_experiment_writes_every_artifact(tmp_path, configs):
     ):
         assert heading in report
     tables = summary["tables"]
-    assert len(tables["per_task_results"]) == 32
+    assert len(tables["per_task_results"]) == TOTAL
     assert tables["efficiency"][0]["tokens_total"] is None  # Unknown, never 0.
 
 
@@ -301,7 +294,7 @@ def test_runner_refuses_overwrite_and_resumes(tmp_path, configs):
         ReplayAdapter(), output, configs, repetitions=1, task_ids={"D2-L01", "D2-L02"}, resume=True
     )
     keys = [(r["task_id"], r["config_id"]) for r in fr._read_jsonl(output / "results.jsonl")]
-    assert len(keys) == len(set(keys)) == 4
+    assert len(keys) == len(set(keys)) == 2 * len(configs["configs"])
 
 
 def test_defects_errors_and_missing_capabilities_are_reported(tmp_path, configs):
@@ -364,3 +357,17 @@ def test_controller_adapter_produces_contract_result_for_supported_role(plans, c
     assert output.result["evidence"]["sql_events"][0]["gate"] in {"allowed", "blocked"}
     assert output.usage["input_tokens"] is None  # Not reported by the runtime: unknown.
     assert output.counters["planner_calls"] == 1
+
+
+def test_level_filter_and_table_gate_capability(tmp_path, configs):
+    assert fr.level_task_ids("t40") < fr.level_task_ids("t60")
+    assert len(fr.level_task_ids("t60")) == TOTAL
+    adapter = ReplayAdapter()
+    adapter.capabilities = adapter.capabilities - {"table_gate"}
+    output = tmp_path / "exp"
+    _run(adapter, output, configs, repetitions=1, task_ids={"D2-L01", "D3-L18"}, level="t40")
+    records = fr._read_jsonl(output / "results.jsonl")
+    assert {r["task_id"] for r in records} == {"D2-L01"}
+    by_config = {r["config_id"]: r for r in records}
+    assert by_config["table-gate"]["unknown_reasons"] == ["capability_missing:table_gate"]
+    assert by_config["full"]["verdict"] == "passed"

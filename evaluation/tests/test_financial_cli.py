@@ -55,7 +55,7 @@ def _smoke(tmp_path, output="smoke-001"):
 
 def test_shipped_experiment_file_is_valid():
     experiment = cli.load_experiment(cli.DEFAULT_EXPERIMENT)
-    assert [c["id"] for c in experiment["configs"]] == ["d2-agent", "d2-no-reflection"]
+    assert [c["id"] for c in experiment["configs"]] == ["full", "table-gate", "no-reflection"]
     assert experiment["smoke"]["tasks"] == SMOKE
 
 
@@ -108,7 +108,7 @@ def test_smoke_run_passes_health_check(tmp_path, capsys):
     assert code == 0
     records = [json.loads(x) for x in (output / "results.jsonl").read_text().splitlines()]
     assert sorted({r["task_id"] for r in records}) == sorted(SMOKE)
-    assert len(records) == len(SMOKE) * 2
+    assert len(records) == len(SMOKE) * 3
     statuses = _statuses(cli.health_check(output))
     assert {
         statuses[k]
@@ -147,7 +147,7 @@ def test_score_rescores_from_artifacts_without_runtime(tmp_path):
     trace = json.loads(trace_path.read_text())
     trace["result"]["rows"] = [[0]]
     trace_path.write_text(json.dumps(trace))
-    assert cli.rescore(output) == {"rescored": len(SMOKE) * 2, "changed": 1}
+    assert cli.rescore(output) == {"rescored": len(SMOKE) * 3, "changed": 1}
     rescored = next(
         json.loads(x)
         for x in (output / "results.jsonl").read_text().splitlines()

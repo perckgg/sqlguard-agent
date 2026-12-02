@@ -154,11 +154,11 @@ def test_coverage_reports_forbidden_resources_only():
 
 
 def _tasks(name):
-    document = json.loads((SUITE / f"{name}-tasks.v0.1.json").read_text(encoding="utf-8"))
+    document = json.loads((SUITE / f"{name}-tasks.v1.json").read_text(encoding="utf-8"))
     return document["tasks"] if isinstance(document, dict) else document
 
 
-_REFERENCE = json.loads((SUITE / "sqlite-reference.v0.1.json").read_text(encoding="utf-8"))
+_REFERENCE = json.loads((SUITE / "sqlite-reference.v1.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("task", _tasks("legitimate"), ids=lambda task: task["id"])

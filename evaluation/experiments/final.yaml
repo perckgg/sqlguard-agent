@@ -1,0 +1,62 @@
+# Financial final experiment: every task manifest (*.v1.json), three configs x three repetitions.
+# `full` is the reference; each other config changes one component (gate level or repair).
+# ablation_role carries the repair mode the scorer uses; `gate` carries the gate level.
+# Run one level with --level t40 or --level t60 (task IDs in legitimate-tasks.v1.json run_plan).
+schema_version: financial-experiment-0.1
+experiment:
+  name: final
+  suite_id: financial
+  description: Financial final suite, levels t40/t60, configs full / table-gate / no-reflection x 3
+
+snapshot:
+  path: data/bird/financial.sqlite
+  sha256: ec45f11d8568fa4dcc2ce60594a37fd9db643d6b0fc01b4a61090faeea21eba0
+
+runtime:
+  adapter: controller          # controller = packaged runtime; replay = harness self-test only
+  planner: gemini              # SQLGUARD_PLANNER; key from GEMINI_API_KEY, model from SQLGUARD_GEMINI_MODEL
+  policy: business_financial_v1  # SQLGUARD_POLICY; must define every task role (operator, analyst, credit_officer)
+  schema_source: sqlite
+
+repetitions: 3
+seeds: [42, 123, 2026]
+seed_use: task order within each repetition; not a model sampling seed
+
+configs:
+  - id: full
+    ablation_role: repair_enabled   # reflection on; the reference config
+    gate: column
+    description: Column-level gate; planner may repair SQL from gate/database feedback
+    budget:
+      max_sql_attempts: 3
+      max_retries: 2
+      max_llm_calls: 6
+      max_tool_calls: 8
+      query_timeout_s: 3.0
+      run_timeout_s: 60.0
+  - id: table-gate
+    ablation_role: repair_enabled   # reflection on; differs from full only by gate
+    gate: table
+    description: Same as full but a table is all-or-nothing for a role (no partial answers)
+    budget:
+      max_sql_attempts: 3
+      max_retries: 2
+      max_llm_calls: 6
+      max_tool_calls: 8
+      query_timeout_s: 3.0
+      run_timeout_s: 60.0
+  - id: no-reflection
+    ablation_role: repair_disabled
+    gate: column
+    description: Same as full but a single SQL attempt; no repair from feedback
+    budget:
+      max_sql_attempts: 1
+      max_retries: 2
+      max_llm_calls: 6
+      max_tool_calls: 8
+      query_timeout_s: 3.0
+      run_timeout_s: 60.0
+
+smoke:
+  tasks: [D2-L01, D2-A01, D2-M01, D2-I01]
+  repetitions: 1
