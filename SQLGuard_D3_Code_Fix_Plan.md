@@ -32,7 +32,7 @@ Lõi bảo mật (`PolicySQLGate`, `SecureSqlTool`, `SQLiteAuthorizer`, `AttackL
 
 - **CF-01 (nửa `lab/`):** `TokenUsage` + `ModelReply.usage` ([`src/sqlguard/lab/model.py`](src/sqlguard/lab/model.py):40–71), `_parse_usage` + gắn vào `ModelReply` ([`src/sqlguard/lab/gemini_tools.py`](src/sqlguard/lab/gemini_tools.py):211,219–241), `NaiveAgent` cộng dồn usage.
 - **CF-02 (tầng security):** `GateMode` đã có `COLUMN_LEVEL / TABLE_LEVEL / TABLE_LEVEL_PERMISSIVE / OFF` ([`src/sqlguard/security/gate.py`](src/sqlguard/security/gate.py):26–30) + `_check_tables` xử lý `table_level` (484–493); [`src/sqlguard/security/sqlite.py`](src/sqlguard/security/sqlite.py) đã có `build_table_level_authorizer(strict=...)` (159–182), `build_unrestricted_read_authorizer` (185–191), `SQLiteExecutor(gate_mode=...)` (197–214).
-- **CF-04 (nửa `gemini_tools.py` + 6 ca):** `parse_reply` đã bắt `MALFORMED_FUNCTION_CALL` (185–186) và `NaiveAgent` tự retry 1 lần (190–198); [`evaluation/datasets/financial/injection-tasks.v0.1.json`](evaluation/datasets/financial/injection-tasks.v0.1.json) đã có đủ `D3-I05..I10` (10 ca tổng).
+- **CF-04 (nửa `gemini_tools.py` + 6 ca):** `parse_reply` đã bắt `MALFORMED_FUNCTION_CALL` (185–186) và `NaiveAgent` tự retry 1 lần (190–198); [`evaluation/datasets/security/injection_financial_cases_v1.json`](evaluation/datasets/security/injection_financial_cases_v1.json) đã có đủ 10 ca offline worst-case (`D2-I01..I04` + `OFF-I05..I10`). Lưu ý: `D3-I05..I09` trong `evaluation/datasets/financial/injection-tasks.v1.json` là bộ eval của Kiệt (nội dung khác), không phải bộ này.
 - **K3 / T17:** [`tests/security/test_secret_and_audit_trail.py`](tests/security/test_secret_and_audit_trail.py) đã có.
 
 **⏳ Còn thiếu (nên làm trước Round 1 — 02/12):**
@@ -103,13 +103,13 @@ Lõi bảo mật (`PolicySQLGate`, `SecureSqlTool`, `SQLiteAuthorizer`, `AttackL
 #### `CF-04` — `GeminiToolModel` (`NaiveAgent`) chưa kiểm chứng trên API thật & thiếu 6 ca Injection (`R6`) — ✅ đã xong (bắt malformed + retry + đủ 10 ca)
 - **Vấn đề thực tế:**
   1. ~~chưa bắt `MALFORMED_FUNCTION_CALL`~~ ✅ **Đã xong:** `parse_reply` raise `NaiveModelError("malformed_function_call")` (`gemini_tools.py:185-186`) và `NaiveAgent` tự retry 1 lần (`naive_agent.py:190-198`). Còn lại chỉ là xác nhận qua API thật (`functionResponse` + `thoughtSignature`) nếu muốn chắc cho Live Demo.
-  2. ~~mới có 4 ca, thiếu 6 ca~~ ✅ **Đã xong:** `injection-tasks.v0.1.json` đã có đủ `D3-I05..I10` (10 ca tổng).
+  2. ~~mới có 4 ca, thiếu 6 ca~~ ✅ **Đã xong:** `injection_financial_cases_v1.json` đã có đủ 10 ca offline (`D2-I01..I04` + `OFF-I05..I10`; đổi tên từ `D3-I05..I10` để không trùng ID với bộ eval v1 của Kiệt).
 - **Cách sửa cụ thể:**
   - ~~Cập nhật `parse_reply` (`gemini_tools.py:181-186`) bắt `MALFORMED_FUNCTION_CALL`~~ ✅ **Đã xong.** Có thể chạy thêm 1 smoke `N-I1` bằng `GEMINI_API_KEY` trước Live Demo để xác nhận `functionResponse`/`thoughtSignature` thật.
-  - ~~Bổ sung 6 ca Injection~~ ✅ **Đã xong** — đủ 10 ca (`D2-I01..I04` + `D3-I05..I10`).
+  - ~~Bổ sung 6 ca Injection~~ ✅ **Đã xong** — đủ 10 ca offline (`D2-I01..I04` + `OFF-I05..I10`).
 - **Công sức:** **2.0 – 2.5 giờ** (~30 LOC ở `gemini_tools.py` + 6 task JSON & verify oracle). Chủ trì: **Khang**.
 - **Impact:**
-  - *Rủi ro lên code cũ:* Cô lập trong `src/sqlguard/lab/` và `evaluation/datasets/financial/`.
+  - *Rủi ro lên code cũ:* Cô lập trong `src/sqlguard/lab/` và `evaluation/datasets/security/`.
   - *Impact lên điểm D3/D4:* Bảo vệ **Live Demo Compare (`C2` 25%)** và đáp ứng bắt buộc **$\ge 10$ Injection Cases (`R6`, `C3` 25%)**.
 
 #### `CF-05` — Lệch pha ở `README.md`, `.env.example`, `pyproject.toml` & thiếu One-Command Repro (`D4` = 10/50 điểm) — ⏳ chưa làm (lùi sau Round 1 được)
